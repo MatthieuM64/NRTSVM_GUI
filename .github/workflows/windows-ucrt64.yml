@@ -1,0 +1,114 @@
+name: Build NRTSVM Windows UCRT64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.cpp'
+      - '.github/workflows/windows-ucrt64.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MSYS2, Qt6, GSL and compiler
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc-libs
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-gsl
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ntldd
+
+      - name: Compile NRTSVM
+        run: |
+          set -e
+
+          g++ NRTSVM.cpp \
+            -std=c++17 \
+            -fopenmp \
+            -O3 \
+            $(pkg-config --cflags Qt6Widgets gsl) \
+            -o NRTSVM.exe \
+            $(pkg-config --libs Qt6Widgets gsl) \
+            -static-libgcc \
+            -static-libstdc++ \
+            -s
+
+      - name: Package executable and DLLs
+        run: |
+          set -e
+
+          mkdir -p NRTSVM_Windows_UCRT64/platforms
+
+          # Executable
+          cp NRTSVM.exe NRTSVM_Windows_UCRT64/
+
+          # Qt platform plugin
+          cp /ucrt64/share/qt6/plugins/platforms/qwindows.dll NRTSVM_Windows_UCRT64/platforms/
+
+          # Copy only MSYS2 DLLs, never Windows system DLLs.
+          copy_dlls() {
+            local file="$1"
+
+            ntldd -R "$file" |
+              while IFS= read -r line; do
+
+                # Extract Windows DLL paths.
+                dll=$(printf '%s\n' "$line" |
+                  grep -oEi '[A-Za-z]:\\[^[:space:]]+\.dll' || true)
+
+                [ -z "$dll" ] && continue
+
+                path=$(cygpath -u "$dll")
+
+                # Accept only DLLs from UCRT64.
+                case "$path" in
+                  /ucrt64/bin/*)
+                    name=$(basename "$path")
+
+                    if [ ! -f "NRTSVM_Windows_UCRT64/$name" ]; then
+                      cp "$path" NRTSVM_Windows_UCRT64/
+                      echo "Copied: $name"
+                    fi
+                    ;;
+                esac
+
+              done
+          }
+
+          # Executable dependencies
+          copy_dlls NRTSVM.exe
+
+          # Qt plugin dependencies
+          copy_dlls NRTSVM_Windows_UCRT64/platforms/qwindows.dll
+
+          # OpenMP runtime
+          cp /ucrt64/bin/libgomp-1.dll NRTSVM_Windows_UCRT64/
+
+          # Display packaged DLLs
+          echo "=== Packaged DLLs ==="
+          find NRTSVM_Windows_UCRT64 -iname '*.dll' -print
+
+          echo "=== Number of DLLs ==="
+          find NRTSVM_Windows_UCRT64 -iname '*.dll' | wc -l
+
+      - name: Upload Windows ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: NRTSVM-Windows-UCRT64
+          path: NRTSVM_Windows_UCRT64/
+          if-no-files-found: error
